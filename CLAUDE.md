@@ -17,8 +17,8 @@ custom_components/racket_tracker/
 ├── stats.py           # Pure stats over the history: string life, breakages, cost this year / per hour, most used / best rated setup, summary(), freshness_score(), setup_comparison(), bag_summary()
 ├── history_io.py      # CSV export (<config>/racket_tracker/exports, not served; play sessions in a second *-play.csv) and import (parse_csv / parse_play_csv by columns: validate all rows, skip duplicates)
 ├── backup.py          # Full .zip backup/restore (backup.json + images/) to/from <config>/racket_tracker/exports
-├── websocket_api.py   # WebSocket commands (racket_tracker/bag, /racket, /strings) for the bundled Lovelace cards
-├── frontend/          # Bundled zero-YAML Lovelace cards (strung-cards.js: <strung-racket-card>, <strung-bag-card>), served at /racket_tracker/strung-cards.js + add_extra_js_url
+├── websocket_api.py   # WebSocket commands (racket_tracker/bag, /racket, /strings, /subscribe) for the bundled Lovelace cards
+├── frontend/          # Bundled zero-YAML Lovelace cards (strung-cards.js: <strung-racket-card>, <strung-bag-card>), served at /racket_tracker/strung-cards.js?v=<version> + add_extra_js_url
 ├── tension.py         # Estimated tension: options["play"] → estimate(); log-time + log-play model, sources in its docstring
 ├── backfill.py        # Hourly long-term statistics for tension + estimated_tension from the history (recorder import, serialized per entry)
 ├── due.py             # Restring rules options["due"] (days, hours_played, min_tension) → next_due()

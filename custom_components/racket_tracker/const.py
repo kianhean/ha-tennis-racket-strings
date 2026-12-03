@@ -92,3 +92,4 @@ SERVICE_IMPORT_BACKUP = "import_backup"
 
 # Events
 EVENT_RESTRUNG = f"{DOMAIN}_restrung"
+SIGNAL_UPDATED = f"{DOMAIN}_updated"

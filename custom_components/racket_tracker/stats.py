@@ -6,6 +6,7 @@ get_history and diagnostics all report the same numbers.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from .tension import (
     PlaySettings,
     estimate,
     hours_played,
+    play_settings,
 )
 
 
@@ -501,3 +503,57 @@ def bag_summary(rackets: list[RacketSnapshot], today: date) -> dict[str, Any]:
         "rackets": racket_rows,
         "setups": setup_comparison(rackets, today),
     }
+
+
+def tension_curve(
+    restrings: list[dict[str, Any]],
+    options: Mapping[str, Any],
+    sessions: tuple[tuple[date, float], ...],
+    today: date,
+    max_points_per_bed: int = 40,
+) -> list[list[dict[str, Any]]]:
+    """Sampled estimated mains tension decay curves, one segment per string bed.
+
+    Each segment is a list of ``{"date": ISO, "tension": float}`` points from
+    the restring date to its broken date, the next restring date, or ``today``.
+    Returns an empty list when play tracking is not configured.
+    """
+    segments: list[list[dict[str, Any]]] = []
+    for i, record in enumerate(restrings):
+        if (start := _date(record.get(ATTR_DATE))) is None or start > today:
+            continue
+        if record.get(ATTR_MAIN_TENSION) is None:
+            continue
+        settings = play_settings(options, record, sessions, today)
+        if settings is None:
+            continue
+        end = _date(record.get(ATTR_BROKEN_DATE))
+        if end is None and i + 1 < len(restrings):
+            end = _date(restrings[i + 1].get(ATTR_DATE))
+        if end is None or end > today:
+            end = today
+        if end < start:
+            end = start
+
+        span = (end - start).days
+        step = max(1, math.ceil(span / max_points_per_bed)) if span > 0 else 1
+        offsets: list[int] = [0]
+        if span >= 1:
+            offsets.append(1)
+        day = step
+        while day < span:
+            if day > offsets[-1]:
+                offsets.append(day)
+            day += step
+        if span > offsets[-1]:
+            offsets.append(span)
+
+        pts: list[dict[str, Any]] = []
+        for offset in offsets:
+            on = start + timedelta(days=offset)
+            est = estimate(record, settings, on)
+            if est is not None and est.main_tension is not None:
+                pts.append({"date": on.isoformat(), "tension": est.main_tension})
+        if pts:
+            segments.append(pts)
+    return segments

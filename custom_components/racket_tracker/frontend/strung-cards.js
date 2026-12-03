@@ -39,6 +39,12 @@ function fmtStars(rating) {
   return "★".repeat(n) + "☆".repeat(5 - n);
 }
 
+function fmtShortDate(ts) {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 function freshnessColor(pct) {
   if (pct === null || pct === undefined) return "#94a3b8";
   if (pct >= 70) return "#16a34a";
@@ -82,6 +88,18 @@ const SHARED_STYLES = `
     border-radius: 999px;
     white-space: nowrap;
   }
+  .racket-switcher {
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(0,0,0,0.18));
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color);
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    max-width: 220px;
+  }
   .btn-row {
     display: flex;
     flex-wrap: wrap;
@@ -104,6 +122,7 @@ const SHARED_STYLES = `
     transition: opacity 0.15s;
   }
   button.strung-btn:hover { opacity: 0.85; }
+  button.strung-btn:disabled { opacity: 0.5; cursor: wait; }
   button.strung-btn.primary {
     background: var(--primary-color, #03a9f4);
     border-color: var(--primary-color, #03a9f4);
@@ -185,7 +204,10 @@ const SHARED_STYLES = `
     object-fit: cover;
     border-radius: 8px;
     display: block;
+    cursor: zoom-in;
+    transition: transform 0.15s;
   }
+  .thumb:hover { transform: scale(1.06); }
   .hero-thumb {
     width: 64px;
     height: 64px;
@@ -193,17 +215,28 @@ const SHARED_STYLES = `
     border-radius: 10px;
     border: 1px solid var(--divider-color, rgba(0,0,0,0.12));
     flex-shrink: 0;
+    cursor: zoom-in;
+    transition: transform 0.15s;
   }
+  .hero-thumb:hover { transform: scale(1.04); }
   .chart-box {
     background: var(--secondary-background-color, rgba(127,127,127,0.06));
     border-radius: 10px;
     padding: 10px;
     margin-top: 8px;
   }
+  .chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: center;
+    font-size: 11px;
+    margin-top: 4px;
+  }
   .modal-bg {
     position: fixed;
     inset: 0;
-    background: rgba(0,0,0,0.45);
+    background: rgba(0,0,0,0.52);
     z-index: 9999;
     display: flex;
     align-items: center;
@@ -221,7 +254,44 @@ const SHARED_STYLES = `
     box-shadow: 0 20px 44px rgba(0,0,0,0.35);
     padding: 18px 20px;
   }
+  .modal.wide {
+    max-width: 760px;
+    padding: 14px;
+  }
+  .modal-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
   .modal h3 { margin: 0 0 12px; font-size: 16px; }
+  .lightbox {
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    border-radius: 14px;
+    padding: 14px;
+    max-width: min(92vw, 760px);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    box-shadow: 0 24px 56px rgba(0,0,0,0.55);
+  }
+  .lightbox img {
+    max-width: 100%;
+    max-height: 75vh;
+    border-radius: 8px;
+    object-fit: contain;
+  }
+  .lightbox-bar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+  }
   .form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -253,6 +323,18 @@ const SHARED_STYLES = `
     font-size: 12.5px;
     margin-bottom: 10px;
   }
+  .info-banner {
+    background: rgba(22,163,74,0.12);
+    color: #15803d;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
   .bar-track {
     height: 6px;
     background: var(--divider-color, rgba(127,127,127,0.2));
@@ -273,6 +355,12 @@ const SHARED_STYLES = `
     display: flex;
     flex-direction: column;
     gap: 8px;
+    cursor: pointer;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .racket-tile:hover {
+    border-color: var(--primary-color, #03a9f4);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.06);
   }
   .racket-tile.due { border-color: rgba(220,38,38,0.45); }
 `;
@@ -283,19 +371,49 @@ class StrungRacketCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { config_entry_id: "", show_chart: true, show_history: true, show_sessions: true };
+    return {
+      config_entry_id: "",
+      show_chart: true,
+      show_history: true,
+      show_sessions: true,
+      show_switcher: true,
+    };
   }
 
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     this._config = {};
+    this._selectedEntryId = "";
     this._data = null;
     this._strings = [];
     this._modal = null;
+    this._lightbox = null;
     this._error = null;
-    this._lastStateHash = null;
     this._loading = false;
+    this._pendingReload = false;
+    this._unsub = null;
+    this._subEntryId = null;
+    this._onKeyDown = (e) => {
+      if (e.key === "Escape" && (this._modal || this._lightbox)) {
+        this._modal = null;
+        this._lightbox = null;
+        this._error = null;
+        this._render();
+      }
+    };
+  }
+
+  connectedCallback() {
+    window.addEventListener("keydown", this._onKeyDown);
+    if (this._hass) {
+      this._ensureSubscription();
+    }
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("keydown", this._onKeyDown);
+    this._unsubscribe();
   }
 
   setConfig(config) {
@@ -303,43 +421,67 @@ class StrungRacketCard extends HTMLElement {
       show_chart: true,
       show_history: true,
       show_sessions: true,
+      show_switcher: true,
       ...config,
     };
+    this._selectedEntryId = this._config.config_entry_id || "";
     this._data = null;
+    this._unsubscribe();
     this._load();
   }
 
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
-    const hash = this._stateHash(hass);
-    if (first || hash !== this._lastStateHash) {
-      this._lastStateHash = hash;
+    if (first) {
       this._load();
+      this._ensureSubscription();
     }
-  }
-
-  _stateHash(hass) {
-    if (!hass || !hass.states) return "";
-    return Object.keys(hass.states)
-      .filter((k) => k.endsWith("_restrings") || k.endsWith("_hours_played") || k.endsWith("_estimated_tension"))
-      .map((k) => `${k}:${hass.states[k].last_updated}`)
-      .join("|");
   }
 
   getCardSize() {
     return 6;
   }
 
+  _unsubscribe() {
+    if (this._unsub) {
+      const fn = this._unsub;
+      this._unsub = null;
+      this._subEntryId = null;
+      Promise.resolve(fn).then((unsub) => {
+        if (typeof unsub === "function") unsub();
+      }).catch(() => {});
+    }
+  }
+
+  _ensureSubscription() {
+    if (!this._hass?.connection?.subscribeMessage) return;
+    const target = this._selectedEntryId || this._config.config_entry_id || null;
+    if (this._unsub && this._subEntryId === target) return;
+    this._unsubscribe();
+    this._subEntryId = target;
+    const msg = { type: "racket_tracker/subscribe" };
+    if (target) msg.config_entry_id = target;
+    this._unsub = this._hass.connection.subscribeMessage(() => {
+      this._load();
+    }, msg);
+  }
+
   async _load() {
-    if (!this._hass || this._loading) return;
+    if (!this._hass) return;
+    if (this._loading) {
+      this._pendingReload = true;
+      return;
+    }
     this._loading = true;
+    this._pendingReload = false;
     try {
-      let entryId = this._config.config_entry_id;
+      let entryId = this._selectedEntryId || this._config.config_entry_id;
       if (!entryId) {
         const bag = await this._hass.callWS({ type: "racket_tracker/bag" });
         if (bag.rackets && bag.rackets.length > 0) {
           entryId = bag.rackets[0].config_entry_id;
+          this._selectedEntryId = entryId;
         }
       }
       if (!entryId) {
@@ -349,6 +491,7 @@ class StrungRacketCard extends HTMLElement {
           type: "racket_tracker/racket",
           config_entry_id: entryId,
         });
+        this._ensureSubscription();
         if (this._strings.length === 0) {
           const res = await this._hass.callWS({ type: "racket_tracker/strings" });
           this._strings = res.strings || [];
@@ -360,6 +503,10 @@ class StrungRacketCard extends HTMLElement {
     } finally {
       this._loading = false;
       this._render();
+      if (this._pendingReload) {
+        this._pendingReload = false;
+        this._load();
+      }
     }
   }
 
@@ -375,7 +522,7 @@ class StrungRacketCard extends HTMLElement {
     }
   }
 
-  _renderChart(restrings, calibrations, unit) {
+  _renderChart(restrings, calibrations, curveSegments, minTension, unit) {
     const ordered = [...restrings].reverse();
     if (ordered.length === 0) return "";
     const points = ordered
@@ -383,31 +530,41 @@ class StrungRacketCard extends HTMLElement {
       .map((r) => ({ date: r.date, tension: Number(r.main_tension) }));
     if (points.length === 0) return "";
 
+    const curves = Array.isArray(curveSegments) ? curveSegments : [];
+    const curveTensions = curves.flatMap((seg) => seg.map((p) => Number(p.tension)));
+    const curveDates = curves.flatMap((seg) => seg.map((p) => Date.parse(p.date)));
+
     const allTensions = [
       ...points.map((p) => p.tension),
+      ...curveTensions,
       ...calibrations.map((c) => Number(c.tension)),
     ];
-    const minT = Math.floor(Math.min(...allTensions) - 3);
+    if (minTension != null) allTensions.push(Number(minTension));
+
+    const minT = Math.floor(Math.min(...allTensions) - 2);
     const maxT = Math.ceil(Math.max(...allTensions) + 2);
     const spanT = Math.max(maxT - minT, 4);
 
+    const nowTs = Date.now();
     const dates = [
       ...points.map((p) => Date.parse(p.date)),
+      ...curveDates,
       ...calibrations.map((c) => Date.parse(c.date)),
-      Date.now(),
+      nowTs,
     ].filter((d) => !Number.isNaN(d));
     const minD = Math.min(...dates);
     const maxD = Math.max(...dates, minD + 86400000);
     const spanD = Math.max(maxD - minD, 86400000);
 
     const W = 460;
-    const H = 140;
+    const H = 160;
     const padL = 36;
     const padR = 12;
-    const padT = 12;
-    const padB = 22;
+    const padT = 14;
+    const padB = 24;
     const xOf = (ts) => padL + ((ts - minD) / spanD) * (W - padL - padR);
     const yOf = (t) => padT + ((maxT - t) / spanT) * (H - padT - padB);
+    const midT = Math.round((minT + maxT) / 2);
 
     // Step polyline for strung tension
     const stepCoords = [];
@@ -418,7 +575,36 @@ class StrungRacketCard extends HTMLElement {
       stepCoords.push(`${x.toFixed(1)},${y.toFixed(1)}`);
     }
     const lastPt = points[points.length - 1];
-    stepCoords.push(`${xOf(Date.now()).toFixed(1)},${yOf(lastPt.tension).toFixed(1)}`);
+    stepCoords.push(`${xOf(nowTs).toFixed(1)},${yOf(lastPt.tension).toFixed(1)}`);
+
+    const hasCurves = curves.length > 0;
+    const curveMarkup = curves
+      .map((seg, idx) => {
+        const coords = seg
+          .map((p) => `${xOf(Date.parse(p.date)).toFixed(1)},${yOf(Number(p.tension)).toFixed(1)}`)
+          .join(" ");
+        const isLast = idx === curves.length - 1;
+        let area = "";
+        if (isLast && seg.length > 1) {
+          const firstX = xOf(Date.parse(seg[0].date)).toFixed(1);
+          const lastX = xOf(Date.parse(seg[seg.length - 1].date)).toFixed(1);
+          const baseY = (H - padB).toFixed(1);
+          area = `<polygon fill="var(--primary-color, #03a9f4)" fill-opacity="0.10" points="${firstX},${baseY} ${coords} ${lastX},${baseY}"/>`;
+        }
+        return `${area}<polyline fill="none" stroke="var(--primary-color, #03a9f4)" stroke-width="2.2" stroke-linejoin="round" points="${coords}"/>`;
+      })
+      .join("");
+
+    const thresholdMarkup =
+      minTension != null
+        ? (() => {
+            const ty = yOf(Number(minTension)).toFixed(1);
+            return `
+              <line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.8"/>
+              <text x="${W - padR - 2}" y="${Number(ty) - 3}" text-anchor="end" font-size="9.5" font-weight="600" fill="#dc2626">Due ${esc(minTension)} ${esc(unit)}</text>
+            `;
+          })()
+        : "";
 
     const calDots = calibrations
       .filter((c) => c.date && c.tension != null)
@@ -430,23 +616,49 @@ class StrungRacketCard extends HTMLElement {
       })
       .join("");
 
+    const midD = minD + spanD / 2;
+
     return `
       <div class="section-title">
         <span>Tension &amp; Calibrations</span>
         <span class="muted">${calibrations.length} measured</span>
       </div>
       <div class="chart-box">
-        <svg viewBox="0 0 ${W} ${H}" width="100%" height="140">
+        <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
           <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="var(--divider-color, #e0e0e0)" stroke-dasharray="2 3"/>
+          <line x1="${padL}" y1="${yOf(midT).toFixed(1)}" x2="${W - padR}" y2="${yOf(midT).toFixed(1)}" stroke="var(--divider-color, #e0e0e0)" stroke-dasharray="2 3" opacity="0.6"/>
           <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="var(--divider-color, #e0e0e0)"/>
           <text x="${padL - 5}" y="${padT + 4}" text-anchor="end" font-size="10" fill="var(--secondary-text-color)">${maxT}</text>
+          <text x="${padL - 5}" y="${yOf(midT) + 3}" text-anchor="end" font-size="10" fill="var(--secondary-text-color)">${midT}</text>
           <text x="${padL - 5}" y="${H - padB}" text-anchor="end" font-size="10" fill="var(--secondary-text-color)">${minT}</text>
-          <polyline fill="none" stroke="var(--primary-color, #03a9f4)" stroke-width="2" points="${stepCoords.join(" ")}"/>
+          <text x="${padL}" y="${H - 6}" text-anchor="start" font-size="9.5" fill="var(--secondary-text-color)">${esc(fmtShortDate(minD))}</text>
+          <text x="${((padL + W - padR) / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="var(--secondary-text-color)">${esc(fmtShortDate(midD))}</text>
+          <text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="9.5" fill="var(--secondary-text-color)">Today</text>
+          ${thresholdMarkup}
+          <polyline fill="none" stroke="var(--primary-color, #03a9f4)" stroke-width="${hasCurves ? "1.4" : "2"}" ${hasCurves ? 'stroke-dasharray="4 3" opacity="0.55"' : ""} points="${stepCoords.join(" ")}"/>
+          ${curveMarkup}
           ${calDots}
         </svg>
-        <div class="muted" style="display:flex;gap:14px;justify-content:center;font-size:11px">
-          <span><span style="color:var(--primary-color,#03a9f4)">━</span> Strung (${esc(unit)})</span>
-          <span><span style="color:#0d9488">●</span> Measured calibration</span>
+        <div class="muted chart-legend">
+          <span><span style="color:var(--primary-color,#03a9f4);${hasCurves ? "opacity:0.65" : ""}">${hasCurves ? "┄" : "━"}</span> Strung (${esc(unit)})</span>
+          ${hasCurves ? `<span><span style="color:var(--primary-color,#03a9f4)">━</span> Est. decay</span>` : ""}
+          ${minTension != null ? `<span><span style="color:#dc2626">┄</span> Min (${esc(minTension)} ${esc(unit)})</span>` : ""}
+          <span><span style="color:#0d9488">●</span> Calibration</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderLightbox() {
+    if (!this._lightbox) return "";
+    return `
+      <div class="modal-bg" data-close="1">
+        <div class="lightbox">
+          <div class="lightbox-bar">
+            <span>${esc(this._lightbox.caption || "")}</span>
+            <button type="button" class="icon-btn" style="color:#f8fafc;border-color:rgba(255,255,255,0.25)" data-close-btn="1">✕</button>
+          </div>
+          <img src="${esc(this._lightbox.url)}" alt="${esc(this._lightbox.caption || "Restring photo")}">
         </div>
       </div>
     `;
@@ -501,9 +713,13 @@ class StrungRacketCard extends HTMLElement {
                   <label>Stringer</label>
                   <input name="stringer" value="${esc(rec.stringer || "")}">
                 </div>
-                <div class="field full">
+                <div class="field">
                   <label>Rating (1–5)</label>
                   <input name="rating" type="number" min="1" max="5" step="1" value="${esc(rec.rating ?? "")}">
+                </div>
+                <div class="field">
+                  <label>Broken date</label>
+                  <input name="broken_date" type="date" value="${esc(rec.broken_date || "")}">
                 </div>
                 <div class="field full">
                   <label>Notes</label>
@@ -511,7 +727,7 @@ class StrungRacketCard extends HTMLElement {
                 </div>
               </div>
               <div class="modal-actions">
-                <button type="button" class="strung-btn" data-close="1">Cancel</button>
+                <button type="button" class="strung-btn" data-close-btn="1">Cancel</button>
                 <button type="submit" class="strung-btn primary">Save</button>
               </div>
             </form>
@@ -537,7 +753,7 @@ class StrungRacketCard extends HTMLElement {
                 <textarea name="notes" rows="3">${esc(latest.notes || "")}</textarea>
               </div>
               <div class="modal-actions">
-                <button type="button" class="strung-btn" data-close="1">Cancel</button>
+                <button type="button" class="strung-btn" data-close-btn="1">Cancel</button>
                 <button type="submit" class="strung-btn primary">Save Rating</button>
               </div>
             </form>
@@ -588,7 +804,7 @@ class StrungRacketCard extends HTMLElement {
                 </div>
               </div>
               <div class="modal-actions">
-                <button type="button" class="strung-btn" data-close="1">Cancel</button>
+                <button type="button" class="strung-btn" data-close-btn="1">Cancel</button>
                 <button type="submit" class="strung-btn primary">Save</button>
               </div>
             </form>
@@ -619,7 +835,7 @@ class StrungRacketCard extends HTMLElement {
                 </div>
               </div>
               <div class="modal-actions">
-                <button type="button" class="strung-btn" data-close="1">Cancel</button>
+                <button type="button" class="strung-btn" data-close-btn="1">Cancel</button>
                 <button type="submit" class="strung-btn primary">Calibrate</button>
               </div>
             </form>
@@ -632,6 +848,27 @@ class StrungRacketCard extends HTMLElement {
 
   _bindEvents() {
     const root = this.shadowRoot;
+    const switcher = root.querySelector("#racket-switcher");
+    if (switcher) {
+      switcher.addEventListener("change", (e) => {
+        this._selectedEntryId = e.target.value;
+        this._modal = null;
+        this._lightbox = null;
+        this._unsubscribe();
+        this._load();
+      });
+    }
+
+    root.querySelectorAll("[data-lightbox]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._lightbox = {
+          url: el.dataset.lightbox,
+          caption: el.dataset.caption || "",
+        };
+        this._render();
+      });
+    });
+
     root.querySelectorAll("[data-action]").forEach((el) => {
       el.addEventListener("click", async () => {
         const act = el.dataset.action;
@@ -692,9 +929,19 @@ class StrungRacketCard extends HTMLElement {
       el.addEventListener("click", (e) => {
         if (e.target === el) {
           this._modal = null;
+          this._lightbox = null;
           this._error = null;
           this._render();
         }
+      });
+    });
+
+    root.querySelectorAll("[data-close-btn]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._modal = null;
+        this._lightbox = null;
+        this._error = null;
+        this._render();
       });
     });
 
@@ -717,9 +964,21 @@ class StrungRacketCard extends HTMLElement {
           if (fd.get("cross_string")) payload.cross_string = fd.get("cross_string").trim();
           if (fd.get("cross_tension")) payload.cross_tension = Number(fd.get("cross_tension"));
           if (fd.get("cost") !== "") payload.cost = Number(fd.get("cost"));
-          if (fd.get("stringer")) payload.stringer = fd.get("stringer").trim();
+          const stringerVal = fd.get("stringer").trim();
+          if (stringerVal || (type === "edit_restring" && item.stringer)) {
+            payload.stringer = stringerVal;
+          }
           if (fd.get("rating")) payload.rating = Number(fd.get("rating"));
-          if (fd.get("notes")) payload.notes = fd.get("notes").trim();
+          const notesVal = fd.get("notes").trim();
+          if (notesVal || (type === "edit_restring" && item.notes)) {
+            payload.notes = notesVal;
+          }
+          const brokenVal = fd.get("broken_date");
+          if (brokenVal) {
+            payload.broken_date = brokenVal;
+          } else if (type === "edit_restring" && item.broken_date) {
+            payload.broken = false;
+          }
           await this._callService(type === "edit_restring" ? "update_restring" : "add_restring", payload);
         } else if (type === "rate") {
           const payload = { config_entry_id: entryId, rating: Number(fd.get("rating")) };
@@ -754,6 +1013,11 @@ class StrungRacketCard extends HTMLElement {
     }
 
     const r = this._data.racket;
+    const rackets = this._data.rackets || [];
+    const showSwitcher =
+      this._config.show_switcher !== false &&
+      !this._config.config_entry_id &&
+      rackets.length > 1;
     const unit = this._data.tension_unit || "lbs";
     const cur = this._data.currency || "";
     const status = STATUS_META[r.status] || STATUS_META.unstrung;
@@ -764,15 +1028,19 @@ class StrungRacketCard extends HTMLElement {
       r.main_tension != null
         ? `${r.main_tension}${r.cross_tension && r.cross_tension !== r.main_tension ? `/${r.cross_tension}` : ""} ${unit}`
         : "—";
+    const heroCaption = `${r.name}${r.strings ? ` — ${r.strings} @ ${tensionStr}` : ""}`;
 
     const historyRows = (this._data.restrings || [])
-      .map(
-        (rec) => `
+      .map((rec) => {
+        const strLabel = `${rec.main_string}${rec.cross_string && rec.cross_string !== rec.main_string ? ` / ${rec.cross_string}` : ""}`;
+        const tLabel = `${rec.main_tension}${rec.cross_tension && rec.cross_tension !== rec.main_tension ? `/${rec.cross_tension}` : ""} ${rec.tension_unit || unit}`;
+        const caption = `${rec.date} — ${strLabel} @ ${tLabel}`;
+        return `
       <tr>
-        <td>${rec.image_url ? `<img class="thumb" src="${esc(rec.image_url)}">` : ""}</td>
+        <td>${rec.image_url ? `<img class="thumb" src="${esc(rec.image_url)}" data-lightbox="${esc(rec.image_url)}" data-caption="${esc(caption)}" title="View full photo">` : ""}</td>
         <td><strong>${esc(rec.date)}</strong></td>
-        <td>${esc(rec.main_string)}${rec.cross_string && rec.cross_string !== rec.main_string ? ` / ${esc(rec.cross_string)}` : ""}</td>
-        <td>${esc(rec.main_tension)}${rec.cross_tension && rec.cross_tension !== rec.main_tension ? `/${esc(rec.cross_tension)}` : ""} ${esc(rec.tension_unit || unit)}</td>
+        <td>${esc(strLabel)}</td>
+        <td>${esc(tLabel)}</td>
         <td>${rec.cost != null ? `${esc(rec.cost)} ${esc(cur)}` : ""}</td>
         <td class="stars">${fmtStars(rec.rating)}</td>
         <td>${esc(rec.notes || "")}${rec.broken_date ? ` <span class="muted">(broke ${esc(rec.broken_date)})</span>` : ""}</td>
@@ -780,8 +1048,8 @@ class StrungRacketCard extends HTMLElement {
           <button class="icon-btn" title="Edit" data-action="edit_restring" data-id="${esc(rec.id)}">✏️</button>
           <button class="icon-btn del" title="Delete" data-action="delete_restring" data-id="${esc(rec.id)}">🗑️</button>
         </td>
-      </tr>`
-      )
+      </tr>`;
+      })
       .join("");
 
     const sessionRows = (this._data.play_sessions || [])
@@ -808,10 +1076,21 @@ class StrungRacketCard extends HTMLElement {
         ${this._error && !this._modal ? `<div class="error-banner">${esc(this._error)}</div>` : ""}
         <div class="header">
           <div style="display:flex;align-items:center;gap:12px">
-            ${r.image_url ? `<img class="hero-thumb" src="${esc(r.image_url)}">` : ""}
+            ${r.image_url ? `<img class="hero-thumb" src="${esc(r.image_url)}" data-lightbox="${esc(r.image_url)}" data-caption="${esc(heroCaption)}" title="View full photo">` : ""}
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <h2 class="title">${esc(r.name)}</h2>
+                ${
+                  showSwitcher
+                    ? `<select id="racket-switcher" class="racket-switcher" aria-label="Select racket">
+                        ${rackets
+                          .map(
+                            (opt) =>
+                              `<option value="${esc(opt.config_entry_id)}" ${opt.config_entry_id === r.config_entry_id ? "selected" : ""}>${esc(opt.name)}</option>`
+                          )
+                          .join("")}
+                      </select>`
+                    : `<h2 class="title">${esc(r.name)}</h2>`
+                }
                 <span class="pill" style="color:${status.color};background:${status.bg}">${esc(status.label)}</span>
               </div>
               <div style="font-weight:600;color:var(--primary-color,#03a9f4);margin-top:2px">
@@ -863,7 +1142,17 @@ class StrungRacketCard extends HTMLElement {
           ${r.restring_count > 0 && !r.broken_date ? `<button class="strung-btn danger" data-action="broke">💥 Broke</button>` : ""}
         </div>
 
-        ${this._config.show_chart ? this._renderChart(this._data.restrings || [], this._data.calibrations || [], unit) : ""}
+        ${
+          this._config.show_chart
+            ? this._renderChart(
+                this._data.restrings || [],
+                this._data.calibrations || [],
+                this._data.tension_curve || [],
+                this._data.min_tension,
+                unit
+              )
+            : ""
+        }
 
         ${
           this._config.show_history
@@ -884,6 +1173,7 @@ class StrungRacketCard extends HTMLElement {
         }
       </ha-card>
       ${this._renderModal()}
+      ${this._renderLightbox()}
     `;
     this._bindEvents();
   }
@@ -934,7 +1224,7 @@ class StrungRacketCardEditor extends HTMLElement {
       <div class="field">
         <label>Racket</label>
         <select id="racket-sel">
-          <option value="">First available racket</option>
+          <option value="">First available racket (with switcher)</option>
           ${this._rackets
             .map(
               (r) =>
@@ -952,6 +1242,9 @@ class StrungRacketCardEditor extends HTMLElement {
       <label style="display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px">
         <input type="checkbox" id="show-sessions" ${this._config.show_sessions !== false ? "checked" : ""}> Show recent play sessions
       </label>
+      <label style="display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px">
+        <input type="checkbox" id="show-switcher" ${this._config.show_switcher !== false ? "checked" : ""}> Show racket switcher when no racket is locked
+      </label>
     `;
     this.shadowRoot.querySelector("#racket-sel").addEventListener("change", (e) => {
       this._config = { ...this._config, config_entry_id: e.target.value };
@@ -961,6 +1254,7 @@ class StrungRacketCardEditor extends HTMLElement {
       ["#show-chart", "show_chart"],
       ["#show-history", "show_history"],
       ["#show-sessions", "show_sessions"],
+      ["#show-switcher", "show_switcher"],
     ]) {
       this.shadowRoot.querySelector(id).addEventListener("change", (e) => {
         this._config = { ...this._config, [key]: e.target.checked };
@@ -984,8 +1278,31 @@ class StrungBagCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._config = {};
     this._bag = null;
-    this._lastStateHash = null;
     this._loading = false;
+    this._pendingReload = false;
+    this._unsub = null;
+    this._detailEntryId = null;
+    this._backingUp = false;
+    this._notice = null;
+    this._error = null;
+    this._onKeyDown = (e) => {
+      if (e.key === "Escape" && this._detailEntryId) {
+        this._detailEntryId = null;
+        this._render();
+      }
+    };
+  }
+
+  connectedCallback() {
+    window.addEventListener("keydown", this._onKeyDown);
+    if (this._hass) {
+      this._ensureSubscription();
+    }
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("keydown", this._onKeyDown);
+    this._unsubscribe();
   }
 
   setConfig(config) {
@@ -1002,29 +1319,81 @@ class StrungBagCard extends HTMLElement {
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
-    const hash = Object.keys(hass?.states || {})
-      .filter((k) => k.endsWith("_restrings") || k.endsWith("_hours_played") || k.endsWith("_restring_due"))
-      .map((k) => `${k}:${hass.states[k].last_updated}`)
-      .join("|");
-    if (first || hash !== this._lastStateHash) {
-      this._lastStateHash = hash;
+    if (first) {
       this._load();
+      this._ensureSubscription();
     }
+    const nested = this.shadowRoot?.querySelector("strung-racket-card");
+    if (nested) nested.hass = hass;
   }
 
   getCardSize() {
     return 6;
   }
 
+  _unsubscribe() {
+    if (this._unsub) {
+      const fn = this._unsub;
+      this._unsub = null;
+      Promise.resolve(fn).then((unsub) => {
+        if (typeof unsub === "function") unsub();
+      }).catch(() => {});
+    }
+  }
+
+  _ensureSubscription() {
+    if (!this._hass?.connection?.subscribeMessage || this._unsub) return;
+    this._unsub = this._hass.connection.subscribeMessage(
+      () => {
+        this._load();
+      },
+      { type: "racket_tracker/subscribe" }
+    );
+  }
+
   async _load() {
-    if (!this._hass || this._loading) return;
+    if (!this._hass) return;
+    if (this._loading) {
+      this._pendingReload = true;
+      return;
+    }
     this._loading = true;
+    this._pendingReload = false;
     try {
       this._bag = await this._hass.callWS({ type: "racket_tracker/bag" });
     } catch {
       this._bag = null;
     } finally {
       this._loading = false;
+      this._render();
+      if (this._pendingReload) {
+        this._pendingReload = false;
+        this._load();
+      }
+    }
+  }
+
+  async _exportBackup() {
+    if (!this._hass || this._backingUp) return;
+    this._backingUp = true;
+    this._error = null;
+    this._notice = null;
+    this._render();
+    try {
+      const res = await this._hass.callWS({
+        type: "call_service",
+        domain: "racket_tracker",
+        service: "export_backup",
+        service_data: {},
+        return_response: true,
+      });
+      const out = res?.response || res || {};
+      const filename = out.file ? String(out.file).split("/").pop() : "backup.zip";
+      this._notice = `Backup saved: ${filename} (${out.rackets ?? 0} rackets, ${out.restrings ?? 0} restrings, ${out.photos ?? 0} photos)`;
+    } catch (err) {
+      this._error = err?.message || "Backup export failed";
+    } finally {
+      this._backingUp = false;
       this._render();
     }
   }
@@ -1047,7 +1416,7 @@ class StrungBagCard extends HTMLElement {
       : "";
 
     const readiness = this._config.show_readiness
-      ? `<div class="section-title"><span>Grab a Racket — Bag Readiness</span><span class="muted">Ranked by freshness</span></div>
+      ? `<div class="section-title"><span>Grab a Racket — Bag Readiness</span><span class="muted">Tap a racket for details</span></div>
          <div class="bag-grid">
            ${this._bag.rackets
              .map((r) => {
@@ -1055,7 +1424,7 @@ class StrungBagCard extends HTMLElement {
                const pct = r.freshness ?? 0;
                const col = freshnessColor(r.freshness);
                return `
-                 <div class="racket-tile ${r.status === "due" || r.status === "broken" ? "due" : ""}">
+                 <div class="racket-tile ${r.status === "due" || r.status === "broken" ? "due" : ""}" data-open-racket="${esc(r.config_entry_id)}">
                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
                      <div>
                        <div style="font-weight:700;font-size:15px">${esc(r.name)}</div>
@@ -1108,21 +1477,58 @@ class StrungBagCard extends HTMLElement {
            </div>`
         : "";
 
+    const detailModal = this._detailEntryId
+      ? `<div class="modal-bg" data-close-detail="1">
+          <div class="modal wide">
+            <div class="modal-top">
+              <span class="muted">Racket details</span>
+              <button type="button" class="icon-btn" data-close-detail-btn="1" title="Close">✕</button>
+            </div>
+            <div id="detail-host"></div>
+          </div>
+        </div>`
+      : "";
+
     this.shadowRoot.innerHTML = `
       <style>${SHARED_STYLES}</style>
       <ha-card>
         <div class="header">
-          <h2 class="title">${esc(this._config.title || "Tennis Bag")}</h2>
-          <span class="muted">${esc(t.racket_count)} rackets · ${esc(t.restrings_total)} restrings</span>
+          <div>
+            <h2 class="title">${esc(this._config.title || "Tennis Bag")}</h2>
+            <span class="muted">${esc(t.racket_count)} rackets · ${esc(t.restrings_total)} restrings</span>
+          </div>
+          <button class="strung-btn" id="backup-btn" ${this._backingUp ? "disabled" : ""} title="Export full .zip backup of all rackets and photos">
+            ${this._backingUp ? "Backing up…" : "💾 Backup"}
+          </button>
         </div>
+        ${this._error ? `<div class="error-banner">${esc(this._error)}</div>` : ""}
+        ${
+          this._notice
+            ? `<div class="info-banner"><span>${esc(this._notice)}</span><button type="button" class="icon-btn" id="dismiss-notice" title="Dismiss">✕</button></div>`
+            : ""
+        }
         ${kpis}
         ${readiness}
         ${comparison}
       </ha-card>
+      ${detailModal}
     `;
 
+    const backupBtn = this.shadowRoot.querySelector("#backup-btn");
+    if (backupBtn) {
+      backupBtn.addEventListener("click", () => this._exportBackup());
+    }
+    const dismissBtn = this.shadowRoot.querySelector("#dismiss-notice");
+    if (dismissBtn) {
+      dismissBtn.addEventListener("click", () => {
+        this._notice = null;
+        this._render();
+      });
+    }
+
     this.shadowRoot.querySelectorAll("[data-play]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
         await this._hass.callService("racket_tracker", "log_play", {
           config_entry_id: btn.dataset.play,
           hours: Number(btn.dataset.hours || 1.5),
@@ -1131,7 +1537,8 @@ class StrungBagCard extends HTMLElement {
       });
     });
     this.shadowRoot.querySelectorAll("[data-usual]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
         if (confirm(`Log usual setup for ${btn.dataset.name} today?`)) {
           await this._hass.callService("racket_tracker", "repeat_restring", {
             config_entry_id: btn.dataset.usual,
@@ -1140,6 +1547,44 @@ class StrungBagCard extends HTMLElement {
         }
       });
     });
+    this.shadowRoot.querySelectorAll("[data-open-racket]").forEach((tile) => {
+      tile.addEventListener("click", () => {
+        this._detailEntryId = tile.dataset.openRacket;
+        this._render();
+      });
+    });
+
+    if (this._detailEntryId) {
+      const host = this.shadowRoot.querySelector("#detail-host");
+      if (host) {
+        const card = document.createElement("strung-racket-card");
+        card.setConfig({
+          config_entry_id: this._detailEntryId,
+          show_chart: true,
+          show_history: true,
+          show_sessions: true,
+          show_switcher: false,
+        });
+        card.hass = this._hass;
+        host.appendChild(card);
+      }
+      const bg = this.shadowRoot.querySelector("[data-close-detail]");
+      if (bg) {
+        bg.addEventListener("click", (e) => {
+          if (e.target === bg) {
+            this._detailEntryId = null;
+            this._render();
+          }
+        });
+      }
+      const closeBtn = this.shadowRoot.querySelector("[data-close-detail-btn]");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", () => {
+          this._detailEntryId = null;
+          this._render();
+        });
+      }
+    }
   }
 }
 
@@ -1217,7 +1662,7 @@ if (!window.customCards.some((c) => c.type === "strung-racket-card")) {
   window.customCards.push({
     type: "strung-racket-card",
     name: "Strung: Racket Card",
-    description: "Zero-YAML card for a tennis racket with freshness gauge, calibration chart, and inline Log/Edit/Delete modals.",
+    description: "Zero-YAML card for a tennis racket with freshness gauge, tension decay & calibration chart, photo lightbox, and inline Log/Edit/Delete modals.",
     preview: true,
   });
 }
@@ -1225,7 +1670,7 @@ if (!window.customCards.some((c) => c.type === "strung-bag-card")) {
   window.customCards.push({
     type: "strung-bag-card",
     name: "Strung: Bag Overview & String Showdown",
-    description: "Cross-racket readiness ranking, bag KPIs, and string setup comparison table.",
+    description: "Cross-racket readiness ranking with tap-to-inspect drill-down, bag KPIs, one-click backup, and string setup comparison table.",
     preview: true,
   });
 }

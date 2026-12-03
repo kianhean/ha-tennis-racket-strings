@@ -8,15 +8,24 @@ import voluptuous as vol
 from homeassistant.components.websocket_api import (  # type: ignore[attr-defined]
     ActiveConnection,
     async_register_command,
+    event_message,
     websocket_command,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
-from .const import ATTR_CONFIG_ENTRY_ID, CONF_TENSION_UNIT, DOMAIN, TENSION_UNIT_LBS
+from .const import (
+    ATTR_CONFIG_ENTRY_ID,
+    CONF_TENSION_UNIT,
+    DOMAIN,
+    SIGNAL_UPDATED,
+    TENSION_UNIT_LBS,
+)
+from .due import CONF_DUE_TENSION, due_rules
 from .history import with_image_url
 from .specs import effective_specs
-from .stats import RacketSnapshot, bag_summary, summary
+from .stats import RacketSnapshot, bag_summary, summary, tension_curve
 from .string_catalog import suggestions
 
 
@@ -51,6 +60,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     async_register_command(hass, ws_get_bag)
     async_register_command(hass, ws_get_racket)
     async_register_command(hass, ws_get_strings)
+    async_register_command(hass, ws_subscribe)
 
 
 @websocket_command({vol.Required("type"): f"{DOMAIN}/bag"})
@@ -99,12 +109,24 @@ def ws_get_racket(
     )
     single_bag = bag_summary([snap], today)
     racket_info = single_bag["rackets"][0]
+    all_rackets = sorted(
+        (
+            {"config_entry_id": e.entry_id, "name": e.title}
+            for e in hass.config_entries.async_loaded_entries(DOMAIN)
+        ),
+        key=lambda r: r["name"].lower(),
+    )
     connection.send_result(
         msg["id"],
         {
             "racket": racket_info,
+            "rackets": all_rackets,
             "currency": hass.config.currency,
             "tension_unit": entry.options.get(CONF_TENSION_UNIT, TENSION_UNIT_LBS),
+            "min_tension": due_rules(entry.options).get(CONF_DUE_TENSION),
+            "tension_curve": tension_curve(
+                history.restrings, entry.options, history.play_log, today
+            ),
             "specs": effective_specs(entry),
             "stats": summary(history.restrings, snap.play_settings, today),
             "restrings": history.newest_first(),
@@ -135,3 +157,31 @@ def ws_get_strings(
         if name
     ]
     connection.send_result(msg["id"], {"strings": suggestions(used)})
+
+
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/subscribe",
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): str,
+    }
+)
+@callback
+def ws_subscribe(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Push an event whenever racket history, calibrations or options change."""
+    target = msg.get(ATTR_CONFIG_ENTRY_ID)
+
+    @callback
+    def _on_update(entry_id: str) -> None:
+        if target is None or entry_id == target:
+            connection.send_message(
+                event_message(msg["id"], {"config_entry_id": entry_id})
+            )
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, SIGNAL_UPDATED, _on_update
+    )
+    connection.send_result(msg["id"])

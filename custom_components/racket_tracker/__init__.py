@@ -23,6 +23,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
@@ -74,6 +75,7 @@ from .const import (
     SERVICE_UPDATE_RESTRING,
     SESSION_TYPES,
     SETUP_FIELDS,
+    SIGNAL_UPDATED,
     SURFACES,
     TENSION_UNIT_LBS,
 )
@@ -983,6 +985,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RacketConfigEntry) -> bo
     entry.async_create_background_task(
         hass, async_check_dataset(hass, entry), f"{DOMAIN} dataset check"
     )
+    async_dispatcher_send(hass, SIGNAL_UPDATED, entry.entry_id)
     return True
 
 
@@ -993,7 +996,10 @@ def _options_needing_reload(entry: RacketConfigEntry) -> dict[str, Any]:
 
 async def async_unload_entry(hass: HomeAssistant, entry: RacketConfigEntry) -> bool:
     """Unload a racket."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        async_dispatcher_send(hass, SIGNAL_UPDATED, entry.entry_id)
+    return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: RacketConfigEntry) -> None:

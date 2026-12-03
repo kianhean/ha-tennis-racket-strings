@@ -8,6 +8,7 @@ from datetime import date
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -18,6 +19,7 @@ from .const import (
     ATTR_IMAGE,
     ATTR_IMAGE_URL,
     DOMAIN,
+    SIGNAL_UPDATED,
     STORAGE_VERSION,
 )
 from .due import Due, next_due
@@ -46,6 +48,7 @@ class RacketHistory:
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize the history store."""
         self.hass = hass
+        self.entry_id = entry_id
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}"
         )
@@ -244,6 +247,7 @@ class RacketHistory:
         await self._store.async_save(data)
         for listener in list(self._listeners):
             listener()
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED, self.entry_id)
 
     def _sort(self) -> None:
         self.restrings.sort(key=lambda r: (r.get(ATTR_DATE, ""), r.get("created", "")))

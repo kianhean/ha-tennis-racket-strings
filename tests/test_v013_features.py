@@ -396,3 +396,135 @@ async def test_websocket_api_and_static_card(
     body = await resp.text()
     assert "strung-racket-card" in body
     assert "strung-bag-card" in body
+    assert "racket_tracker/subscribe" in body
+    assert "tension_curve" in body
+    assert "data-lightbox" in body
+    assert "export_backup" in body
+
+
+async def test_tension_curve_and_min_tension_in_ws(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    """racket_tracker/racket returns sampled tension decay curves, min_tension, and rackets list."""
+    assert await async_setup_component(hass, "http", {})
+    today = dt_util.now().date()
+
+    r = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    aero = (
+        await hass.config_entries.flow.async_configure(
+            r["flow_id"],
+            {
+                "name": "Pure Aero",
+                "tension_unit": "lbs",
+                "play": {"hours_per_week": 4},
+                "due": {"min_tension": 44},
+            },
+        )
+    )["result"].entry_id
+    await hass.async_block_till_done()
+
+    # Two string beds: first broke early, second is current
+    await _call(
+        hass,
+        "add_restring",
+        config_entry_id=aero,
+        date=(today - timedelta(days=30)).isoformat(),
+        main_string="Hyper-G 1.25",
+        main_tension=52,
+        broken_date=(today - timedelta(days=15)).isoformat(),
+    )
+    await _call(
+        hass,
+        "add_restring",
+        config_entry_id=aero,
+        date=(today - timedelta(days=10)).isoformat(),
+        main_string="Hyper-G 1.25",
+        main_tension=54,
+    )
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": f"{DOMAIN}/racket", "config_entry_id": aero})
+    msg = await ws.receive_json()
+    assert msg["success"] is True
+    res = msg["result"]
+    assert res["min_tension"] == 44
+    assert res["rackets"] == [{"config_entry_id": aero, "name": "Pure Aero"}]
+
+    curve = res["tension_curve"]
+    assert len(curve) == 2
+    # First bed starts on restring date and ends on broken_date, strictly decaying
+    assert curve[0][0]["date"] == (today - timedelta(days=30)).isoformat()
+    assert curve[0][0]["tension"] <= 52.0
+    assert curve[0][-1]["date"] == (today - timedelta(days=15)).isoformat()
+    assert curve[0][-1]["tension"] < curve[0][0]["tension"]
+    # Second bed starts on restring date and ends today, strictly decaying
+    assert curve[1][0]["date"] == (today - timedelta(days=10)).isoformat()
+    assert curve[1][0]["tension"] <= 54.0
+    assert curve[1][-1]["date"] == today.isoformat()
+    assert curve[1][-1]["tension"] < curve[1][0]["tension"]
+
+
+async def test_websocket_subscribe_pushes_updates(
+    hass: HomeAssistant, hass_ws_client: Any
+) -> None:
+    """racket_tracker/subscribe pushes live events on restring, play and calibration changes."""
+    assert await async_setup_component(hass, "http", {})
+    r1 = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    aero = (
+        await hass.config_entries.flow.async_configure(
+            r1["flow_id"],
+            {
+                "name": "Pure Aero",
+                "tension_unit": "lbs",
+                "play": {"tracking": "logged"},
+            },
+        )
+    )["result"].entry_id
+
+    r2 = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    blade = (
+        await hass.config_entries.flow.async_configure(
+            r2["flow_id"], {"name": "Blade", "tension_unit": "lbs"}
+        )
+    )["result"].entry_id
+    await hass.async_block_till_done()
+
+    ws = await hass_ws_client(hass)
+    # Subscribe to all rackets (id 1) and only aero (id 2)
+    await ws.send_json({"id": 1, "type": f"{DOMAIN}/subscribe"})
+    assert (await ws.receive_json())["success"] is True
+
+    await ws.send_json(
+        {"id": 2, "type": f"{DOMAIN}/subscribe", "config_entry_id": aero}
+    )
+    assert (await ws.receive_json())["success"] is True
+
+    # Mutate blade: only global subscription (id 1) should fire
+    await _call(
+        hass,
+        "add_restring",
+        config_entry_id=blade,
+        main_string="ALU Power 1.25",
+        main_tension=50,
+    )
+    ev1 = await ws.receive_json()
+    assert ev1["id"] == 1
+    assert ev1["type"] == "event"
+    assert ev1["event"] == {"config_entry_id": blade}
+
+    # Mutate aero: both subscriptions (id 1 and id 2) should fire
+    await _call(
+        hass,
+        "log_play",
+        config_entry_id=aero,
+        hours=1.5,
+    )
+    events = [await ws.receive_json(), await ws.receive_json()]
+    assert {e["id"] for e in events} == {1, 2}
+    assert all(e["event"] == {"config_entry_id": aero} for e in events)
